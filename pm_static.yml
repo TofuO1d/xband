@@ -1,0 +1,10 @@
+app:
+  address: 0x00000
+  end_address: 0x7e000
+  region: flash_primary
+  size: 0x7e000
+settings_storage:
+  address: 0x7e000
+  end_address: 0x80000
+  region: flash_primary
+  size: 0x2000

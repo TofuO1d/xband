@@ -1,48 +1,85 @@
-/*
- * Copyright (c) 2016 Intel Corporation
- *
- * SPDX-License-Identifier: Apache-2.0
- */
-
-#include <stdio.h>
+#include <stdint.h>
 #include <zephyr/kernel.h>
-#include <zephyr/drivers/gpio.h>
+#include <zephyr/sys/printk.h>
 
-/* 1000 msec = 1 sec */
-#define SLEEP_TIME_MS   1000
+#include "app_config.h"
+#include "ble_band.h"
+#include "motor.h"
+#include "protocol.h"
+#include "status_led.h"
 
-/* The devicetree node identifier for the "led0" alias. */
-#define LED0_NODE DT_ALIAS(led0)
+/* This produces believable test values without requiring real sensors yet. */
+static void make_sample(struct xband_health_sample *sample)
+{
+	static uint8_t step;
+	static uint8_t battery = 96;
 
-/*
- * A build error on this line means your board is unsupported.
- * See the sample documentation for information on how to fix this.
- */
-static const struct gpio_dt_spec led = GPIO_DT_SPEC_GET(LED0_NODE, gpios);
+	sample->heart_rate = 60 + (step % 41);
+	sample->spo2 = 95 + (step % 5);
+	sample->body_temperature_centi = 3600 + ((step * 7) % 151);
+	sample->battery = battery;
+	sample->worn = 1;
+	sample->status = battery < 20 ? XBAND_STATUS_LOW_BATTERY : XBAND_STATUS_NORMAL;
+
+	step++;
+	if ((step % 6) == 0 && battery > 0) {
+		battery--;
+	}
+}
 
 int main(void)
 {
-	int ret;
-	bool led_state = true;
+	int err;
+	uint8_t frame[XBAND_PROTOCOL_MAX_FRAME_SIZE];
+	size_t frame_len;
+	struct xband_health_sample sample;
 
-	if (!gpio_is_ready_dt(&led)) {
-		return 0;
+	printk("Starting %s health band simulator\n", XBAND_DEVICE_NAME);
+
+	err = xband_motor_init();
+	if (err) {
+		printk("Motor init failed: %d\n", err);
 	}
 
-	ret = gpio_pin_configure_dt(&led, GPIO_OUTPUT_ACTIVE);
-	if (ret < 0) {
+	err = xband_status_led_init();
+	if (err) {
+		printk("Status LED init failed: %d\n", err);
+	}
+
+	err = xband_ble_init();
+	if (err) {
+		printk("BLE init failed: %d\n", err);
 		return 0;
 	}
 
 	while (1) {
-		ret = gpio_pin_toggle_dt(&led);
-		if (ret < 0) {
-			return 0;
+		/* Only send after the gateway subscribes to Notify on FFE1. */
+		if (xband_ble_notify_ready()) {
+			make_sample(&sample);
+
+			err = xband_protocol_pack_health(&sample, frame, sizeof(frame), &frame_len);
+			if (err) {
+				printk("Health frame pack failed: %d\n", err);
+			} else {
+				err = xband_ble_notify(frame, frame_len);
+				if (err) {
+					printk("Health notify failed: %d\n", err);
+				} else {
+					printk("Health notify: hr=%u spo2=%u temp=%d.%02dC battery=%u worn=%u status=%u len=%u\n",
+					       sample.heart_rate,
+					       sample.spo2,
+					       sample.body_temperature_centi / 100,
+					       sample.body_temperature_centi % 100,
+					       sample.battery,
+					       sample.worn,
+					       sample.status,
+					       (unsigned int)frame_len);
+				}
+			}
 		}
 
-		led_state = !led_state;
-		printf("LED state: %s\n", led_state ? "ON" : "OFF");
-		k_msleep(SLEEP_TIME_MS);
+		k_msleep(XBAND_REPORT_INTERVAL_MS);
 	}
-	return 0;
 }
+
+
